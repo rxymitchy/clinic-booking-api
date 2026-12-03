@@ -64,24 +64,24 @@ def get_patient(patient_id: int) -> Patient:
         raise errors.PatientNotFound(patient_id=patient_id) from None
 
 
+def _locked_appointments():
+    """
+    Lock only the appointment row. ``patient`` is nullable (a hold has no patient yet), so
+    joining it would be an outer join, which PostgreSQL refuses to lock FOR UPDATE.
+    """
+    return Appointment.objects.select_for_update(of=("self",)).select_related("doctor")
+
+
 def _lock_appointment(appointment_id: int) -> Appointment:
     try:
-        return (
-            Appointment.objects.select_for_update()
-            .select_related("doctor", "patient")
-            .get(pk=appointment_id)
-        )
+        return _locked_appointments().get(pk=appointment_id)
     except Appointment.DoesNotExist:
         raise errors.AppointmentNotFound(appointment_id=appointment_id) from None
 
 
 def _lock_hold(hold_token: uuid.UUID) -> Appointment:
     try:
-        return (
-            Appointment.objects.select_for_update()
-            .select_related("doctor")
-            .get(hold_token=hold_token)
-        )
+        return _locked_appointments().get(hold_token=hold_token)
     except Appointment.DoesNotExist:
         raise errors.HoldNotFound() from None
 

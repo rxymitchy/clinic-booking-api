@@ -288,6 +288,12 @@ appointments (one claim per 30-minute slot) and to holds.
 - **Docker.** It tried to run the PostgreSQL tests in a Docker container while Docker
   Desktop wasn't running, and the run hung for minutes. When I asked why, we added a
   5-second database connection timeout so it now fails fast with a clear error.
+- **A PostgreSQL-only bug.** After adding holds, a hold has no patient yet, so the code
+  that locks an appointment row while joining the patient became an outer join, and
+  PostgreSQL refuses `SELECT … FOR UPDATE` on an outer join. All tests passed locally on
+  SQLite (which ignores row locks); the CI pipeline, which runs on real PostgreSQL,
+  failed 18 tests. The fix locks only the appointment row (`select_for_update(of=("self",))`).
+  This is why CI tests against the same database as production.
 - **Wrong test expectations.** Some generated tests expected the wrong result (for
   example, missing that 09:00–11:00 fits before an 11:00 booking). Running the suite
   caught them, and the expectations were fixed, not the code.
