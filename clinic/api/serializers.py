@@ -1,16 +1,21 @@
 """
 Serializers only shape and validate *input format*. Business rules (working hours,
-double booking, lead time...) live in clinic.services so they are enforced the same way
-no matter which entry point calls them.
+double booking, lead time, holds...) live in clinic.services.
 
-Datetimes: clients should send ISO-8601 with an offset (2030-01-07T09:00:00+03:00 or ...Z).
-A naive datetime is interpreted in clinic local time (Africa/Nairobi). Responses are
-rendered in clinic local time with the offset included.
+Datetimes: send ISO-8601 with an offset (2030-01-07T09:00:00+03:00 or ...Z). A naive
+datetime is read as clinic local time (Africa/Nairobi). Responses use clinic local time.
 """
 
+from django.conf import settings
 from rest_framework import serializers
 
 from clinic.models import Appointment, Doctor, Patient, WorkingHours
+
+DURATION_HELP = "Length in minutes: 30, 60, 90 or 120. Default 30."
+
+
+def duration_field(**kwargs):
+    return serializers.IntegerField(required=False, min_value=1, help_text=DURATION_HELP, **kwargs)
 
 
 class WorkingHoursSerializer(serializers.ModelSerializer):
@@ -37,8 +42,9 @@ class PatientSerializer(serializers.ModelSerializer):
 
 class AppointmentSerializer(serializers.ModelSerializer):
     doctor_id = serializers.IntegerField(read_only=True)
-    patient_id = serializers.IntegerField(read_only=True)
+    patient_id = serializers.IntegerField(read_only=True, allow_null=True)
     doctor_name = serializers.CharField(source="doctor.__str__", read_only=True)
+    duration_minutes = serializers.IntegerField(read_only=True)
 
     class Meta:
         model = Appointment
@@ -49,6 +55,7 @@ class AppointmentSerializer(serializers.ModelSerializer):
             "patient_id",
             "start_at",
             "end_at",
+            "duration_minutes",
             "status",
             "reason",
             "cancellation_reason",
@@ -59,11 +66,61 @@ class AppointmentSerializer(serializers.ModelSerializer):
         read_only_fields = fields
 
 
-class BookAppointmentSerializer(serializers.Serializer):
+class HoldSerializer(serializers.ModelSerializer):
+    """Returned once, to whoever created the hold: the token is what confirms it."""
+
+    doctor_id = serializers.IntegerField(read_only=True)
+    duration_minutes = serializers.IntegerField(read_only=True)
+    expires_at = serializers.DateTimeField(source="hold_expires_at", read_only=True)
+
+    class Meta:
+        model = Appointment
+        fields = [
+            "hold_token",
+            "doctor_id",
+            "start_at",
+            "end_at",
+            "duration_minutes",
+            "status",
+            "expires_at",
+        ]
+        read_only_fields = fields
+
+
+class CreateHoldSerializer(serializers.Serializer):
     doctor_id = serializers.IntegerField(min_value=1)
-    patient_id = serializers.IntegerField(min_value=1)
     start_at = serializers.DateTimeField()
+    duration_minutes = duration_field()
+
+
+class BookAppointmentSerializer(serializers.Serializer):
+    """
+    Two ways to book:
+      * confirm a hold:   {"hold_token", "patient_id", "reason"?}
+      * book directly:    {"doctor_id", "start_at", "patient_id", "duration_minutes"?, "reason"?}
+    """
+
+    patient_id = serializers.IntegerField(min_value=1)
+    hold_token = serializers.UUIDField(required=False)
+    doctor_id = serializers.IntegerField(min_value=1, required=False)
+    start_at = serializers.DateTimeField(required=False)
+    duration_minutes = duration_field()
     reason = serializers.CharField(max_length=500, required=False, allow_blank=True, default="")
+
+    def validate(self, attrs):
+        if "hold_token" in attrs:
+            extra = {"doctor_id", "start_at", "duration_minutes"} & attrs.keys()
+            if extra:
+                raise serializers.ValidationError(
+                    {f: "Not allowed together with hold_token." for f in sorted(extra)}
+                )
+            return attrs
+        missing = {"doctor_id", "start_at"} - attrs.keys()
+        if missing:
+            raise serializers.ValidationError(
+                {f: "Required unless hold_token is given." for f in sorted(missing)}
+            )
+        return attrs
 
 
 class CancelAppointmentSerializer(serializers.Serializer):
@@ -77,6 +134,19 @@ class RescheduleAppointmentSerializer(serializers.Serializer):
 
 class AvailabilityQuerySerializer(serializers.Serializer):
     date = serializers.DateField(help_text="Day to check, YYYY-MM-DD (clinic local date).")
+    duration_minutes = serializers.IntegerField(
+        required=False,
+        min_value=settings.CLINIC_SLOT_MINUTES,
+        max_value=settings.CLINIC_MAX_APPOINTMENT_MINUTES,
+        help_text=DURATION_HELP,
+    )
+
+    def validate_duration_minutes(self, value):
+        if value % settings.CLINIC_SLOT_MINUTES:
+            raise serializers.ValidationError(
+                f"Must be a multiple of {settings.CLINIC_SLOT_MINUTES} minutes."
+            )
+        return value
 
 
 class SlotSerializer(serializers.Serializer):
@@ -89,4 +159,5 @@ class AvailabilitySerializer(serializers.Serializer):
     date = serializers.DateField()
     timezone = serializers.CharField()
     slot_minutes = serializers.IntegerField()
+    duration_minutes = serializers.IntegerField()
     slots = SlotSerializer(many=True)

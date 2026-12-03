@@ -1,6 +1,13 @@
 from django.contrib import admin
 
-from .models import Appointment, AppointmentEvent, Doctor, Patient, WorkingHours
+from .models import Appointment, AppointmentEvent, Doctor, Patient, SlotClaim, WorkingHours
+
+
+class SlotClaimInline(admin.TabularInline):
+    model = SlotClaim
+    extra = 0
+    readonly_fields = ("doctor", "patient", "start_at", "is_active")
+    can_delete = False
 
 
 class WorkingHoursInline(admin.TabularInline):
@@ -31,4 +38,4 @@ class AppointmentEventInline(admin.TabularInline):
 class AppointmentAdmin(admin.ModelAdmin):
     list_display = ("id", "doctor", "patient", "start_at", "status")
     list_filter = ("status", "doctor")
-    inlines = [AppointmentEventInline]
+    inlines = [SlotClaimInline, AppointmentEventInline]

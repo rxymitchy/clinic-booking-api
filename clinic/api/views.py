@@ -40,6 +40,7 @@ class DoctorAvailabilityView(APIView):
     @extend_schema(
         parameters=[
             OpenApiParameter("date", str, required=True, description="YYYY-MM-DD"),
+            OpenApiParameter("duration_minutes", int, description=s.DURATION_HELP),
         ],
         responses={200: s.AvailabilitySerializer},
     )
@@ -47,17 +48,39 @@ class DoctorAvailabilityView(APIView):
         query = s.AvailabilityQuerySerializer(data=request.query_params)
         query.is_valid(raise_exception=True)
         day = query.validated_data["date"]
+        duration = query.validated_data.get("duration_minutes", settings.CLINIC_SLOT_MINUTES)
 
         doctor = booking.get_doctor(doctor_id)
-        slots = available_slots(doctor, day)
+        slots = available_slots(doctor, day, duration)
         payload = {
             "doctor_id": doctor.pk,
             "date": day,
             "timezone": settings.TIME_ZONE,
             "slot_minutes": settings.CLINIC_SLOT_MINUTES,
+            "duration_minutes": duration,
             "slots": [{"start": slot.start, "end": slot.end} for slot in slots],
         }
         return Response(s.AvailabilitySerializer(payload).data)
+
+
+class HoldCreateView(APIView):
+    """Patient picked a time: keep it for them for 15 minutes while they register."""
+
+    @extend_schema(request=s.CreateHoldSerializer, responses={201: s.HoldSerializer})
+    def post(self, request: Request) -> Response:
+        data = s.CreateHoldSerializer(data=request.data)
+        data.is_valid(raise_exception=True)
+        hold = booking.hold_slot(**data.validated_data)
+        return Response(s.HoldSerializer(hold).data, status=status.HTTP_201_CREATED)
+
+
+class HoldReleaseView(APIView):
+    """Patient backed out: give the time back straight away."""
+
+    @extend_schema(responses={204: None})
+    def delete(self, request: Request, hold_token) -> Response:
+        booking.release_hold(hold_token=hold_token)
+        return Response(status=status.HTTP_204_NO_CONTENT)
 
 
 class PatientListCreateView(generics.ListCreateAPIView):

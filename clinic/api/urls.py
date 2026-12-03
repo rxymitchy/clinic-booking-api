@@ -10,6 +10,8 @@ urlpatterns = [
         views.DoctorAvailabilityView.as_view(),
         name="doctor-availability",
     ),
+    path("holds", views.HoldCreateView.as_view(), name="hold-create"),
+    path("holds/<uuid:hold_token>", views.HoldReleaseView.as_view(), name="hold-release"),
     path("patients", views.PatientListCreateView.as_view(), name="patient-list"),
     path(
         "patients/<int:patient_id>/appointments",

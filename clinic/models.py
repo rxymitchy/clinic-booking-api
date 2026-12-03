@@ -1,13 +1,17 @@
 """
 Data model for the clinic booking system.
 
-Key idea: a *slot* is not a table. Slots are derived on the fly from a doctor's
-WorkingHours, and an Appointment "occupies" a slot while its status is BOOKED.
-The database itself guarantees that a doctor can have at most one BOOKED appointment
-per start time (a partial unique constraint), so double booking is impossible even
-under concurrent requests -- cancelling simply flips the status and the slot frees up.
+- Slots are not stored: they are derived from a doctor's WorkingHours (30-minute grid).
+- An Appointment can last one or more slots (30 min up to 2 h). It starts life either as a
+  15-minute HOLD (patient picked a time and is filling in their details) or as a direct
+  BOOKING.
+- Every 30-minute slot an appointment occupies gets one SlotClaim row. The database allows
+  only one *active* claim per doctor per slot (a partial unique index), so two patients can
+  never end up holding or booking the same time, even under concurrent requests. Freeing a
+  slot (cancel, release, expiry, reschedule) just marks its claims inactive.
 """
 
+from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import models
 from django.db.models import F, Q
@@ -48,9 +52,7 @@ class Weekday(models.IntegerChoices):
 class WorkingHours(models.Model):
     """
     A weekly recurring block of time a doctor sees patients, in clinic local time.
-
-    A doctor may have several blocks on the same day (e.g. 09:00-13:00 and 14:00-17:00
-    to model a lunch break). Blocks must start and end on a slot boundary.
+    Several blocks per day are allowed (e.g. 09:00-13:00 and 14:00-17:00 for a lunch break).
     """
 
     doctor = models.ForeignKey(Doctor, on_delete=models.CASCADE, related_name="working_hours")
@@ -72,8 +74,6 @@ class WorkingHours(models.Model):
         return f"{self.doctor} {self.get_weekday_display()} {self.start_time}-{self.end_time}"
 
     def clean(self) -> None:
-        from django.conf import settings
-
         slot = settings.CLINIC_SLOT_MINUTES
         for label, value in (("start_time", self.start_time), ("end_time", self.end_time)):
             if value and (value.minute % slot or value.second or value.microsecond):
@@ -105,18 +105,27 @@ class Patient(TimeStampedModel):
 
 
 class AppointmentStatus(models.TextChoices):
+    HELD = "held", "Held"  # time reserved for 15 min while the patient registers
     BOOKED = "booked", "Booked"
-    CANCELLED = "cancelled", "Cancelled"
+    CANCELLED = "cancelled", "Cancelled"  # a booking the patient cancelled
+    RELEASED = "released", "Released"  # a hold the patient gave up
+    EXPIRED = "expired", "Expired"  # a hold that was not confirmed in time
 
 
 class Appointment(TimeStampedModel):
     doctor = models.ForeignKey(Doctor, on_delete=models.PROTECT, related_name="appointments")
-    patient = models.ForeignKey(Patient, on_delete=models.PROTECT, related_name="appointments")
+    # Empty while the appointment is only a hold: the patient may not have registered yet.
+    patient = models.ForeignKey(
+        Patient, on_delete=models.PROTECT, related_name="appointments", null=True, blank=True
+    )
     start_at = models.DateTimeField(help_text="Stored in UTC.")
     end_at = models.DateTimeField(help_text="Stored in UTC.")
     status = models.CharField(
         max_length=16, choices=AppointmentStatus.choices, default=AppointmentStatus.BOOKED
     )
+    # Secret handed to whoever created the hold; needed to confirm or release it.
+    hold_token = models.UUIDField(null=True, blank=True, unique=True, editable=False)
+    hold_expires_at = models.DateTimeField(null=True, blank=True)
     reason = models.CharField(max_length=500, blank=True, help_text="Reason for the visit.")
     cancellation_reason = models.CharField(max_length=500, blank=True)
     cancelled_at = models.DateTimeField(null=True, blank=True)
@@ -124,47 +133,87 @@ class Appointment(TimeStampedModel):
     class Meta:
         ordering = ["start_at"]
         constraints = [
-            # The core invariant: one active booking per doctor per slot. Being a *partial*
-            # index (only status=booked rows), a cancelled appointment no longer blocks the slot.
-            models.UniqueConstraint(
-                fields=["doctor", "start_at"],
-                condition=Q(status=AppointmentStatus.BOOKED),
-                name="uniq_active_booking_per_doctor_slot",
-            ),
-            # A patient cannot be in two places at once.
-            models.UniqueConstraint(
-                fields=["patient", "start_at"],
-                condition=Q(status=AppointmentStatus.BOOKED),
-                name="uniq_active_booking_per_patient_slot",
-            ),
             models.CheckConstraint(
                 condition=Q(start_at__lt=F("end_at")), name="appointment_start_before_end"
             ),
+            models.CheckConstraint(
+                condition=Q(patient__isnull=False)
+                | Q(
+                    status__in=[
+                        AppointmentStatus.HELD,
+                        AppointmentStatus.RELEASED,
+                        AppointmentStatus.EXPIRED,
+                    ]
+                ),
+                name="appointment_booking_has_patient",
+            ),
+            models.CheckConstraint(
+                condition=~Q(status=AppointmentStatus.HELD)
+                | Q(hold_token__isnull=False, hold_expires_at__isnull=False),
+                name="appointment_hold_has_token_and_expiry",
+            ),
         ]
         indexes = [
-            models.Index(fields=["doctor", "start_at"], name="appt_doctor_start_idx"),
-            models.Index(fields=["patient", "start_at"], name="appt_patient_start_idx"),
+            models.Index(
+                fields=["patient", "status", "start_at"], name="appt_patient_upcoming_idx"
+            ),
         ]
 
     def __str__(self) -> str:
-        return f"{self.patient} with {self.doctor} at {self.start_at:%Y-%m-%d %H:%M}"
+        return f"#{self.pk} {self.doctor} {self.start_at:%Y-%m-%d %H:%M} ({self.status})"
 
     @property
-    def is_cancelled(self) -> bool:
-        return self.status == AppointmentStatus.CANCELLED
+    def duration_minutes(self) -> int:
+        return int((self.end_at - self.start_at).total_seconds() // 60)
+
+
+class SlotClaim(models.Model):
+    """
+    One row per 30-minute slot an appointment occupies. A 2-hour appointment at 10:00
+    has four claims: 10:00, 10:30, 11:00, 11:30. The partial unique indexes below are the
+    real guarantee against double booking -- for the doctor, and for the patient.
+    """
+
+    appointment = models.ForeignKey(Appointment, on_delete=models.CASCADE, related_name="claims")
+    doctor = models.ForeignKey(Doctor, on_delete=models.CASCADE, related_name="slot_claims")
+    patient = models.ForeignKey(
+        Patient, on_delete=models.CASCADE, related_name="slot_claims", null=True, blank=True
+    )
+    start_at = models.DateTimeField()
+    is_active = models.BooleanField(default=True)
+
+    class Meta:
+        ordering = ["start_at"]
+        constraints = [
+            models.UniqueConstraint(
+                fields=["doctor", "start_at"],
+                condition=Q(is_active=True),
+                name="uniq_active_claim_per_doctor_slot",
+            ),
+            models.UniqueConstraint(
+                fields=["patient", "start_at"],
+                condition=Q(is_active=True, patient__isnull=False),
+                name="uniq_active_claim_per_patient_slot",
+            ),
+        ]
+        indexes = [models.Index(fields=["doctor", "start_at"], name="claim_doctor_start_idx")]
+
+    def __str__(self) -> str:
+        state = "active" if self.is_active else "inactive"
+        return f"{self.doctor} {self.start_at:%Y-%m-%d %H:%M} ({state})"
 
 
 class AppointmentEventType(models.TextChoices):
+    HELD = "held", "Held"
     BOOKED = "booked", "Booked"
     RESCHEDULED = "rescheduled", "Rescheduled"
     CANCELLED = "cancelled", "Cancelled"
+    RELEASED = "released", "Released"
+    EXPIRED = "expired", "Expired"
 
 
 class AppointmentEvent(models.Model):
-    """
-    Append-only audit trail. In a healthcare setting we want to answer
-    "who moved this appointment, from when to when, and why?" long after the fact.
-    """
+    """Append-only audit trail: who moved what, from when to when, and why."""
 
     appointment = models.ForeignKey(Appointment, on_delete=models.CASCADE, related_name="events")
     event_type = models.CharField(max_length=16, choices=AppointmentEventType.choices)

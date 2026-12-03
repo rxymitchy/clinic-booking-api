@@ -83,6 +83,12 @@ DATABASES = {
         conn_health_checks=True,
     )
 }
+if DATABASES["default"]["ENGINE"] == "django.db.backends.postgresql":
+    # Fail fast with a clear error if the database is unreachable (e.g. Docker not running)
+    # instead of hanging until some outer timeout kills the process.
+    DATABASES["default"].setdefault("OPTIONS", {})["connect_timeout"] = int(
+        os.environ.get("DB_CONNECT_TIMEOUT", "5")
+    )
 
 DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 
@@ -105,6 +111,8 @@ USE_TZ = True
 CLINIC_SLOT_MINUTES = 30
 CLINIC_MIN_BOOKING_LEAD_MINUTES = int(os.environ.get("CLINIC_MIN_BOOKING_LEAD_MINUTES", "60"))
 CLINIC_BOOKING_HORIZON_DAYS = int(os.environ.get("CLINIC_BOOKING_HORIZON_DAYS", "90"))
+CLINIC_HOLD_MINUTES = int(os.environ.get("CLINIC_HOLD_MINUTES", "15"))
+CLINIC_MAX_APPOINTMENT_MINUTES = int(os.environ.get("CLINIC_MAX_APPOINTMENT_MINUTES", "120"))
 
 # --- Static files (only used by the browsable API, admin and Swagger UI) ------------------
 STATIC_URL = "static/"

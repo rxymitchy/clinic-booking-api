@@ -4,7 +4,7 @@ Domain errors raised by the service layer.
 Each error carries a stable machine-readable ``code`` (clients branch on it, it never
 changes) and a human-readable ``message`` (may be reworded freely). The HTTP status
 lives here too so the API layer stays a thin translator, but nothing in the services
-depends on DRF -- the same rules could be ported to a Go service unchanged.
+depends on DRF -- the same rules port to a Go service one-to-one.
 
 Status code policy:
   400  the request itself is invalid (bad slot time, outside working hours, in the past)
@@ -47,6 +47,11 @@ class AppointmentNotFound(NotFoundError):
     default_message = "Appointment not found."
 
 
+class HoldNotFound(NotFoundError):
+    code = "HOLD_NOT_FOUND"
+    default_message = "No hold exists for this token."
+
+
 # --- 400: invalid slot ---------------------------------------------------------------
 class InvalidSlot(DomainError):
     code = "INVALID_SLOT"
@@ -84,6 +89,10 @@ class SameSlot(InvalidSlot):
     default_message = "The appointment is already at the requested time."
 
 
+class InvalidDuration(InvalidSlot):
+    code = "INVALID_DURATION"
+
+
 # --- 409: state conflicts -----------------------------------------------------------
 class ConflictError(DomainError):
     status_code = 409
@@ -113,3 +122,32 @@ class AppointmentCancelled(ConflictError):
 class AppointmentAlreadyStarted(ConflictError):
     code = "APPOINTMENT_ALREADY_STARTED"
     default_message = "This appointment has already started or taken place and can't be changed."
+
+
+class AppointmentNotBooked(ConflictError):
+    code = "APPOINTMENT_NOT_BOOKED"
+    default_message = "Only a confirmed booking can be changed. This appointment is not booked."
+
+
+class SlotHeld(ConflictError):
+    code = "SLOT_HELD"
+    default_message = (
+        "Another patient is completing a booking for this time. " "Please choose a different time."
+    )
+
+
+class HoldExpired(ConflictError):
+    code = "HOLD_EXPIRED"
+    default_message = (
+        "Your hold expired and this time has since been taken. Please choose another time."
+    )
+
+
+class HoldNotActive(ConflictError):
+    code = "HOLD_NOT_ACTIVE"
+    default_message = "This hold has already been released or has expired."
+
+
+class HoldAlreadyConfirmed(ConflictError):
+    code = "HOLD_ALREADY_CONFIRMED"
+    default_message = "This hold has already been confirmed as a booking."

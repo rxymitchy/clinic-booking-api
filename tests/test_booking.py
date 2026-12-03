@@ -10,6 +10,7 @@ from clinic.models import (
     AppointmentStatus,
     Doctor,
     Patient,
+    SlotClaim,
     WorkingHours,
 )
 from clinic.services import booking
@@ -128,40 +129,49 @@ def test_unknown_doctor_or_patient_is_404(book, doctor, patient):
     assert (res_patient.status_code, error_code(res_patient)) == (404, "PATIENT_NOT_FOUND")
 
 
-def test_missing_fields_return_field_level_errors(api, db):
+def test_invalid_field_types_return_field_level_errors(api, db):
     res = api.post("/appointments", {"doctor_id": "abc"}, format="json")
 
     assert res.status_code == 400
     assert error_code(res) == "VALIDATION_ERROR"
-    assert set(res.json()["error"]["details"]) == {"doctor_id", "patient_id", "start_at"}
+    assert set(res.json()["error"]["details"]) == {"doctor_id", "patient_id"}
 
 
-def test_database_rejects_double_booking_even_if_app_checks_are_bypassed(
-    doctor, patient, other_patient
-):
+def test_direct_booking_needs_doctor_and_time(api, patient):
+    res = api.post("/appointments", {"patient_id": patient.pk}, format="json")
+
+    assert res.status_code == 400
+    assert set(res.json()["error"]["details"]) == {"doctor_id", "start_at"}
+
+
+def _claim(appointment, start, active=True):
+    return SlotClaim.objects.create(
+        appointment=appointment,
+        doctor=appointment.doctor,
+        patient=appointment.patient,
+        start_at=start,
+        is_active=active,
+    )
+
+
+def _appointment(doctor, patient, status=AppointmentStatus.BOOKED):
+    return Appointment.objects.create(
+        doctor=doctor, patient=patient, start_at=at(8, 10), end_at=at(8, 10, 30), status=status
+    )
+
+
+def test_database_rejects_two_active_claims_on_one_slot(doctor, patient, other_patient):
     """The partial unique index is the real guarantee against races."""
-    Appointment.objects.create(
-        doctor=doctor, patient=patient, start_at=at(8, 10), end_at=at(8, 10, 30)
-    )
+    _claim(_appointment(doctor, patient), at(8, 10))
     with pytest.raises(IntegrityError), transaction.atomic():
-        Appointment.objects.create(
-            doctor=doctor, patient=other_patient, start_at=at(8, 10), end_at=at(8, 10, 30)
-        )
+        _claim(_appointment(doctor, other_patient), at(8, 10))
 
 
-def test_database_allows_rebooking_a_cancelled_slot(doctor, patient, other_patient):
-    Appointment.objects.create(
-        doctor=doctor,
-        patient=patient,
-        start_at=at(8, 10),
-        end_at=at(8, 10, 30),
-        status=AppointmentStatus.CANCELLED,
-    )
-    Appointment.objects.create(
-        doctor=doctor, patient=other_patient, start_at=at(8, 10), end_at=at(8, 10, 30)
-    )
+def test_database_allows_reclaiming_a_freed_slot(doctor, patient, other_patient):
+    _claim(_appointment(doctor, patient, AppointmentStatus.CANCELLED), at(8, 10), active=False)
+    _claim(_appointment(doctor, other_patient), at(8, 10))
 
-    assert Appointment.objects.count() == 2
+    assert SlotClaim.objects.filter(start_at=at(8, 10)).count() == 2
 
 
 def test_lost_race_is_reported_as_slot_taken(doctor, patient, other_patient, monkeypatch):
