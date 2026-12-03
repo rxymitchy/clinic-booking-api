@@ -4,8 +4,9 @@ Slot arithmetic and availability.
 Slots are computed, not stored: for a given date we expand the doctor's WorkingHours for
 that weekday into 30-minute slots (clinic local time), then remove the slots that are
 claimed by a booking or by a hold that hasn't expired, and the ones too close to "now".
-For a longer appointment (e.g. 2 hours) a start time is only offered if *all* the
-consecutive 30-minute slots it needs are free and inside the same working block.
+An appointment can be any number of 30-minute slots long. For a longer one a start time is
+only offered if *all* the consecutive slots it needs are free and inside the same working
+block, so it never takes more of the day than it needs.
 """
 
 from dataclasses import dataclass
@@ -63,11 +64,6 @@ def working_slots(doctor: Doctor, day: date) -> list[Slot]:
     return slots
 
 
-def is_working_slot(doctor: Doctor, start_at: datetime) -> bool:
-    local_start = start_at.astimezone(clinic_tz())
-    return any(slot.start == local_start for slot in working_slots(doctor, local_start.date()))
-
-
 def live_claims(now: datetime):
     """Claims that really block a slot: active, and not belonging to a hold that ran out."""
     return SlotClaim.objects.filter(is_active=True).exclude(
@@ -98,12 +94,15 @@ def available_slots(
     duration_minutes = duration_minutes or settings.CLINIC_SLOT_MINUTES
     now = now or timezone.now()
     cutoff = earliest_bookable(now)
+    day_slots = working_slots(doctor, day)
+    if duration_minutes // settings.CLINIC_SLOT_MINUTES > len(day_slots):
+        return []  # longer than the doctor works that day: nothing can fit
     taken = taken_starts(doctor, day, now)
     # Aware datetimes compare by instant, so UTC values from the DB match local slot starts.
-    free = {s.start for s in working_slots(doctor, day) if s.start not in taken}
+    free = {s.start for s in day_slots if s.start not in taken}
 
     result = []
-    for slot in working_slots(doctor, day):
+    for slot in day_slots:
         needed = slot_starts(slot.start, duration_minutes)
         if slot.start >= cutoff and all(start in free for start in needed):
             result.append(

@@ -112,8 +112,6 @@ CLINIC_SLOT_MINUTES = 30
 CLINIC_MIN_BOOKING_LEAD_MINUTES = int(os.environ.get("CLINIC_MIN_BOOKING_LEAD_MINUTES", "60"))
 CLINIC_BOOKING_HORIZON_DAYS = int(os.environ.get("CLINIC_BOOKING_HORIZON_DAYS", "90"))
 CLINIC_HOLD_MINUTES = int(os.environ.get("CLINIC_HOLD_MINUTES", "15"))
-CLINIC_MAX_APPOINTMENT_MINUTES = int(os.environ.get("CLINIC_MAX_APPOINTMENT_MINUTES", "120"))
-
 # --- Static files (only used by the browsable API, admin and Swagger UI) ------------------
 STATIC_URL = "static/"
 STATIC_ROOT = BASE_DIR / "staticfiles"

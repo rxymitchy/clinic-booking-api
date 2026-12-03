@@ -2,7 +2,8 @@
 Data model for the clinic booking system.
 
 - Slots are not stored: they are derived from a doctor's WorkingHours (30-minute grid).
-- An Appointment can last one or more slots (30 min up to 2 h). It starts life either as a
+- An Appointment lasts one or more 30-minute slots (no fixed maximum; it must fit
+  inside the doctor's working hours). It starts life either as a
   15-minute HOLD (patient picked a time and is filling in their details) or as a direct
   BOOKING.
 - Every 30-minute slot an appointment occupies gets one SlotClaim row. The database allows

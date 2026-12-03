@@ -54,7 +54,7 @@ erDiagram
 | `Doctor` | The bookable person. `is_active` stops new bookings without deleting history. |
 | `WorkingHours` | Weekly hours in clinic time, several blocks per day allowed (e.g. 09:00–13:00 and 14:00–17:00 = lunch break). |
 | `Patient` | Who books. |
-| `Appointment` | One visit, 30 min to 2 h. Status: `held` → `booked` → `cancelled`, or `held` → `released` / `expired`. |
+| `Appointment` | One visit of one or more 30-minute slots. Status: `held` → `booked` → `cancelled`, or `held` → `released` / `expired`. |
 | `SlotClaim` | One row for each 30-minute slot an appointment occupies. This is where double booking is blocked. |
 | `AppointmentEvent` | Append-only history of every hold, booking, move and cancellation. |
 
@@ -97,9 +97,11 @@ sequenceDiagram
 
 ### Appointments longer than 30 minutes
 
-Doctors work in 30-minute slots; an appointment can be 30, 60, 90 or 120 minutes long.
-A longer appointment **claims every 30-minute slot it covers**, and the slots around it
-stay bookable:
+Doctors work in 30-minute slots. An appointment can be **30 minutes or longer**, in steps
+of 30 (30, 60, 90, 120, 150 …). There is no fixed maximum: the limit is the doctor's
+working hours, because an appointment must fit inside one working block. A longer
+appointment **claims only the 30-minute slots it covers**, so it never takes the whole
+day and the slots around it stay bookable:
 
 ```mermaid
 gantt
@@ -121,6 +123,8 @@ gantt
 | 2-hour booking at 10:00 | Claims 10:00, 10:30, 11:00, 11:30. 09:00, 09:30, 12:00, 12:30 stay free. |
 | Someone tries 11:30 | `409 SLOT_TAKEN`, because 11:30 is one of the four claimed slots. |
 | 90 minutes at 12:00 | `400 OUTSIDE_WORKING_HOURS`, because it would run into lunch. |
+| 3 hours at 14:00 | Fits the whole afternoon block (14:00–17:00); the morning stays free. |
+| 4½ hours at 09:00 | `400 OUTSIDE_WORKING_HOURS`, because it is longer than the morning block. |
 | `GET …/availability?date=…&duration_minutes=120` | Only lists start times where all 4 slots are free and inside one working block. |
 | Cancel the 2-hour booking | All 4 slots become free. |
 
@@ -148,7 +152,7 @@ gantt
 | Question | Decision |
 |---|---|
 | Authentication | Out of scope; `patient_id` is sent in the request. |
-| Appointment length | 30 to 120 minutes in 30-minute steps; must fit inside one working block. |
+| Appointment length | 30 minutes or longer, in 30-minute steps; no fixed maximum, but it must fit inside one working block. |
 | Hold length | 15 minutes (`CLINIC_HOLD_MINUTES`). |
 | How soon / how far ahead | At least 1 hour ahead (bonus rule), at most 90 days ahead. A valid hold keeps its time even if the 1-hour mark passes while the patient registers. |
 | Start times | On :00 or :30 only. |
@@ -230,7 +234,7 @@ pytest --cov
 About 100 tests, ~98% coverage. Time is frozen in tests so "past", "within 1 hour" and
 "hold expired" are deterministic. Covered: availability (lunch breaks, held and booked
 slots, durations), every booking rule, holds (create, confirm, expire, late confirm,
-release), 2-hour appointments, cancel, reschedule, the patient list, and database
+release), long appointments (2 h, 3 h, a full block, and ones too long to fit), cancel, reschedule, the patient list, and database
 constraints. Three race tests (8 simultaneous holds, 8 simultaneous bookings, and an
 overlapping 2-hour vs 30-minute request) need real PostgreSQL, so they run in CI.
 
@@ -275,16 +279,18 @@ and variables → Actions add the secret `RENDER_DEPLOY_HOOK_URL` and the variab
 I asked how to guarantee two patients can never book the same slot in Django and
 PostgreSQL. It suggested a partial unique index on active claims instead of only checking
 in Python, where two requests can both pass the check. That made double booking
-impossible at the database level, and the same idea extended cleanly to 2-hour
+impossible at the database level, and the same idea extended cleanly to longer
 appointments (one claim per 30-minute slot) and to holds.
 
 **3. Where AI was wrong or incomplete, and how I caught it.**
 - **No hold.** The AI's first design was "first to press Book wins, the other gets a 409".
   I pictured a patient filling in their details and then being told the time was gone,
   and decided that was a bad experience. I had it add the 15-minute hold.
-- **2-hour appointments.** The first version assumed every appointment is exactly
+- **Longer appointments.** The first version assumed every appointment is exactly
   30 minutes. I asked what happens if a patient needs 2 hours, and the design changed to
   one slot claim per 30 minutes so the slots around a long appointment stay bookable.
+  The AI then capped appointments at 2 hours, which I hadn't asked for; I had the cap
+  removed so any length in 30-minute steps works, limited only by the doctor's hours.
 - **Docker.** It tried to run the PostgreSQL tests in a Docker container while Docker
   Desktop wasn't running, and the run hung for minutes. When I asked why, we added a
   5-second database connection timeout so it now fails fast with a clear error.

@@ -11,7 +11,10 @@ from rest_framework import serializers
 
 from clinic.models import Appointment, Doctor, Patient, WorkingHours
 
-DURATION_HELP = "Length in minutes: 30, 60, 90 or 120. Default 30."
+DURATION_HELP = (
+    "Length in minutes, in steps of 30 (30, 60, 90, 120, 150 ...). Default 30. "
+    "Must fit inside the doctor's working hours."
+)
 
 
 def duration_field(**kwargs):
@@ -137,7 +140,6 @@ class AvailabilityQuerySerializer(serializers.Serializer):
     duration_minutes = serializers.IntegerField(
         required=False,
         min_value=settings.CLINIC_SLOT_MINUTES,
-        max_value=settings.CLINIC_MAX_APPOINTMENT_MINUTES,
         help_text=DURATION_HELP,
     )
 

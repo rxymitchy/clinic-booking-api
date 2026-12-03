@@ -38,8 +38,8 @@ from clinic.models import AppointmentStatus as Status
 from clinic.services.availability import (
     clinic_tz,
     earliest_bookable,
-    is_working_slot,
     slot_starts,
+    working_slots,
 )
 
 PATIENT_CONSTRAINT = "uniq_active_claim_per_patient_slot"
@@ -98,11 +98,14 @@ def _log(appointment: Appointment, event_type: str, previous=None, new=None, not
 
 # --- validation -----------------------------------------------------------------------
 def validate_duration(duration_minutes: int) -> None:
+    """
+    Any whole number of slots: 30, 60, 90, 120, 150 ... minutes. There is no fixed maximum;
+    the doctor's working hours are the limit (see validate_slot).
+    """
     slot = settings.CLINIC_SLOT_MINUTES
-    maximum = settings.CLINIC_MAX_APPOINTMENT_MINUTES
-    if duration_minutes % slot or not slot <= duration_minutes <= maximum:
+    if duration_minutes < slot or duration_minutes % slot:
         raise errors.InvalidDuration(
-            f"Appointments last between {slot} and {maximum} minutes, in steps of {slot}.",
+            f"Appointments last {slot} minutes or longer, in steps of {slot} minutes.",
             duration_minutes=duration_minutes,
         )
 
@@ -135,9 +138,13 @@ def validate_slot(doctor: Doctor, start_at: datetime, duration_minutes: int, now
     horizon = settings.CLINIC_BOOKING_HORIZON_DAYS
     if local.date() > now.astimezone(clinic_tz()).date() + timedelta(days=horizon):
         raise errors.SlotTooFarAhead(f"Appointments can be booked at most {horizon} days ahead.")
-    # Every 30-minute piece must be a working slot. This also stops a long appointment
-    # from running into a lunch break or past the end of the day.
-    if not all(is_working_slot(doctor, s) for s in slot_starts(start_at, duration_minutes)):
+    # Every 30-minute piece must be a working slot of that day. This is what limits a long
+    # appointment: it can't run into a lunch break or past the end of the doctor's hours.
+    # (Counting first means an absurd duration is rejected without building a huge list.)
+    working = {slot.start for slot in working_slots(doctor, local.date())}
+    if duration_minutes // minutes > len(working) or not all(
+        s in working for s in slot_starts(start_at, duration_minutes)
+    ):
         message = None
         if duration_minutes > minutes:
             message = (

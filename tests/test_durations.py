@@ -1,5 +1,6 @@
 """
-Appointments longer than 30 minutes. A 2-hour appointment at 10:00 occupies four
+Appointments longer than 30 minutes, with no fixed maximum: the doctor's working hours
+are the limit. A 2-hour appointment at 10:00 occupies four
 30-minute slots (10:00, 10:30, 11:00, 11:30); the slots before and after stay bookable.
 """
 
@@ -63,12 +64,44 @@ def test_long_appointment_cannot_run_into_lunch_or_after_hours(book, doctor, pat
     assert fits.status_code == 201
 
 
-@pytest.mark.parametrize("minutes", [0, 45, 150, 240])
-def test_duration_must_be_whole_slots_up_to_two_hours(book, doctor, patient, minutes):
+@pytest.mark.parametrize("minutes", [0, 15, 45, 100])
+def test_duration_must_be_whole_30_minute_slots(book, doctor, patient, minutes):
     res = book(doctor, patient, at(8, 10), duration_minutes=minutes)
 
     assert res.status_code == 400
     assert error_code(res) in {"INVALID_DURATION", "VALIDATION_ERROR"}
+
+
+def test_no_fixed_maximum_a_three_hour_session_fits_the_afternoon(api, book, doctor, patient):
+    """Longer than 2 hours is fine as long as it fits the working block (14:00-17:00)."""
+    res = book(doctor, patient, at(8, 14), duration_minutes=180)
+
+    assert res.status_code == 201
+    assert res.json()["end_at"] == "2030-01-08T17:00:00+03:00"
+    assert SlotClaim.objects.filter(is_active=True).count() == 6
+    # Only the afternoon is taken; the whole morning is still bookable.
+    assert available(api, doctor) == [
+        "09:00", "09:30", "10:00", "10:30", "11:00", "11:30", "12:00", "12:30"
+    ]  # fmt: skip
+
+
+def test_four_hour_session_fills_the_morning_block_only(api, book, doctor, patient):
+    res = book(doctor, patient, at(8, 9), duration_minutes=240)  # 09:00-13:00
+
+    assert res.status_code == 201
+    assert available(api, doctor)[0] == "14:00"  # afternoon untouched
+
+
+@pytest.mark.parametrize("minutes", [270, 480, 9_999_990])
+def test_longer_than_the_working_block_is_rejected_not_spread_over_the_day(
+    book, doctor, patient, minutes
+):
+    """09:00 + 4h30 would cross lunch; a whole day or an absurd value can never fit."""
+    res = book(doctor, patient, at(8, 9), duration_minutes=minutes)
+
+    assert res.status_code == 400
+    assert error_code(res) == "OUTSIDE_WORKING_HOURS"
+    assert not SlotClaim.objects.exists()
 
 
 def test_availability_for_a_two_hour_appointment(api, book, doctor, other_patient):
@@ -81,13 +114,20 @@ def test_availability_for_a_two_hour_appointment(api, book, doctor, other_patien
     assert starts == ["09:00", "14:00", "14:30", "15:00"]
 
 
-@pytest.mark.parametrize("value", ["45", "0", "150", "abc"])
+@pytest.mark.parametrize("value", ["45", "0", "100", "abc"])
 def test_availability_rejects_bad_duration(api, doctor, value):
     res = api.get(
         f"/doctors/{doctor.pk}/availability", {"date": "2030-01-08", "duration_minutes": value}
     )
     assert res.status_code == 400
     assert "duration_minutes" in res.json()["error"]["details"]
+
+
+def test_availability_for_long_sessions(api, doctor):
+    assert available(api, doctor, duration_minutes=180) == ["09:00", "09:30", "10:00", "14:00"]
+    assert available(api, doctor, duration_minutes=240) == ["09:00"]
+    assert available(api, doctor, duration_minutes=270) == []  # nothing that long fits
+    assert available(api, doctor, duration_minutes=9_999_990) == []
 
 
 def test_two_hour_hold_blocks_all_four_slots(api, doctor):
