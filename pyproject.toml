@@ -1,0 +1,34 @@
+[project]
+name = "clinic-booking"
+version = "1.0.0"
+description = "Clinic appointment booking API (Savannah Informatics backend assessment)"
+requires-python = ">=3.12"
+
+[tool.black]
+line-length = 100
+target-version = ["py312"]
+extend-exclude = "migrations"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["clinic/migrations"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "DJ"]
+
+[tool.pytest.ini_options]
+DJANGO_SETTINGS_MODULE = "config.settings"
+python_files = ["test_*.py"]
+addopts = "-ra --strict-markers"
+filterwarnings = [
+    # staticfiles/ only exists after `collectstatic` (done in the Docker build).
+    "ignore:No directory at:UserWarning",
+]
+markers = [
+    "postgres_only: needs real row locking / concurrent connections (skipped on SQLite)",
+]
+
+[tool.coverage.run]
+source = ["clinic"]
+omit = ["clinic/migrations/*", "clinic/management/*"]

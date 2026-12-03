@@ -1,0 +1,90 @@
+name: CI/CD
+
+on:
+  pull_request:
+    branches: [main, develop]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    name: Lint & test
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_DB: clinic
+          POSTGRES_USER: clinic
+          POSTGRES_PASSWORD: clinic
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U clinic -d clinic"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgres://clinic:clinic@localhost:5432/clinic
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements*.txt
+
+      - name: Install dependencies
+        run: pip install -r requirements-dev.txt
+
+      - name: Lint (ruff) and format check (black)
+        run: |
+          ruff check .
+          black --check .
+
+      - name: Migrations are in sync with models
+        run: python manage.py makemigrations --check --dry-run
+
+      - name: Run tests against PostgreSQL (incl. concurrency test)
+        run: pytest --cov --cov-report=term-missing --cov-report=xml --cov-fail-under=85
+
+      - name: Docker image builds
+        run: docker build -t clinic-booking:${{ github.sha }} .
+
+  deploy:
+    name: Deploy to Render
+    needs: test
+    # Only after a merge (push) to main -- never from a pull request.
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: production
+      url: ${{ vars.PRODUCTION_URL }}
+    steps:
+      - name: Trigger Render deploy
+        env:
+          RENDER_DEPLOY_HOOK_URL: ${{ secrets.RENDER_DEPLOY_HOOK_URL }}
+        run: |
+          test -n "$RENDER_DEPLOY_HOOK_URL" || { echo "RENDER_DEPLOY_HOOK_URL secret is not set"; exit 1; }
+          curl --fail --silent --show-error -X POST "$RENDER_DEPLOY_HOOK_URL"
+
+      - name: Wait for this commit to be live (smoke test)
+        env:
+          PRODUCTION_URL: ${{ vars.PRODUCTION_URL }}
+        run: |
+          test -n "$PRODUCTION_URL" || { echo "PRODUCTION_URL variable is not set"; exit 1; }
+          for i in $(seq 1 60); do
+            body=$(curl --silent --max-time 10 "$PRODUCTION_URL/health" || true)
+            echo "attempt $i: $body"
+            if echo "$body" | grep -q "\"commit\":\"${GITHUB_SHA}\""; then
+              echo "Deployed ${GITHUB_SHA} is live and healthy."
+              curl --fail --silent "$PRODUCTION_URL/doctors" > /dev/null
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "Timed out waiting for ${GITHUB_SHA} to go live."
+          exit 1
