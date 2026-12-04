@@ -11,6 +11,12 @@ from .conftest import at
 pytestmark = pytest.mark.django_db
 
 
+def test_root_redirects_to_api_docs(api):
+    res = api.get("/")
+    assert res.status_code == 302
+    assert res["Location"] == "/docs"
+
+
 def test_health(api):
     res = api.get("/health")
     assert res.status_code == 200

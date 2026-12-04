@@ -6,9 +6,12 @@ tested with **pytest**, deployed to **Render** by **GitHub Actions**.
 
 | | |
 |---|---|
-| **Live API** | `https://<your-service>.onrender.com` ← _add after first deploy_ |
-| **Interactive docs** | `<live-url>/docs` |
+| **Live API** | https://clinic-booking-api-czmw.onrender.com |
+| **Interactive docs** | https://clinic-booking-api-czmw.onrender.com/docs |
 | **Deploy branch** | `main` |
+
+> Hosted on Render's free plan: after a period with no traffic the service sleeps, and
+> the first request can take up to a minute while it wakes up.
 
 ---
 
