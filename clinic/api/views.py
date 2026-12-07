@@ -7,7 +7,7 @@ import os
 
 from django.conf import settings
 from django.db import connection
-from drf_spectacular.utils import OpenApiParameter, extend_schema
+from drf_spectacular.utils import OpenApiExample, OpenApiParameter, extend_schema
 from rest_framework import generics, status
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -19,6 +19,70 @@ from clinic.services import booking
 from clinic.services.availability import available_slots
 
 from . import serializers as s
+
+# Swagger "Try it out" request examples (documentation only; they do not affect validation).
+# They use the seeded demo data: doctor 1 (Dr. Amina Otieno, Mon-Fri 09:00-13:00 and
+# 14:00-17:00 Nairobi time) and patient 3 (Faith Chebet).
+SLOT_CAVEAT = (
+    "The example time is static: if it is already booked/held, in the past, less than "
+    "60 minutes away or outside the doctor's working hours, pick a free slot from "
+    "GET /doctors/{doctor_id}/availability and adjust start_at."
+)
+
+BOOK_DIRECT_EXAMPLE = OpenApiExample(
+    "Book directly",
+    summary="Book directly (doctor + time)",
+    description=SLOT_CAVEAT,
+    value={
+        "patient_id": 3,
+        "doctor_id": 1,
+        "start_at": "2027-01-12T10:00:00+03:00",
+        "duration_minutes": 30,
+        "reason": "General consultation",
+    },
+    request_only=True,
+)
+
+BOOK_FROM_HOLD_EXAMPLE = OpenApiExample(
+    "Confirm a hold",
+    summary="Confirm a hold (hold_token from POST /holds)",
+    description=(
+        "Replace hold_token with the token returned by POST /holds. Do not send doctor_id, "
+        "start_at or duration_minutes with a hold_token: the hold already fixes them."
+    ),
+    value={
+        "patient_id": 3,
+        "hold_token": "3fa85f64-5717-4562-b3fc-2c963f66afa6",
+        "reason": "General consultation",
+    },
+    request_only=True,
+)
+
+CREATE_HOLD_EXAMPLE = OpenApiExample(
+    "Hold a time",
+    summary="Hold a 30-minute slot for 15 minutes",
+    description=SLOT_CAVEAT,
+    value={"doctor_id": 1, "start_at": "2027-01-12T11:00:00+03:00", "duration_minutes": 30},
+    request_only=True,
+)
+
+CANCEL_EXAMPLE = OpenApiExample(
+    "Cancel",
+    summary="Cancel a booked appointment (reason is required)",
+    value={"reason": "Patient requested cancellation"},
+    request_only=True,
+)
+
+RESCHEDULE_EXAMPLE = OpenApiExample(
+    "Reschedule",
+    summary="Move a booked appointment (start_at is required)",
+    description=(
+        "The appointment keeps its original duration, so duration_minutes is not accepted "
+        "here. " + SLOT_CAVEAT
+    ),
+    value={"start_at": "2027-01-12T12:00:00+03:00", "reason": "Rescheduled follow-up consultation"},
+    request_only=True,
+)
 
 
 class HealthView(APIView):
@@ -66,7 +130,11 @@ class DoctorAvailabilityView(APIView):
 class HoldCreateView(APIView):
     """Patient picked a time: keep it for them for 15 minutes while they register."""
 
-    @extend_schema(request=s.CreateHoldSerializer, responses={201: s.HoldSerializer})
+    @extend_schema(
+        request=s.CreateHoldSerializer,
+        responses={201: s.HoldSerializer},
+        examples=[CREATE_HOLD_EXAMPLE],
+    )
     def post(self, request: Request) -> Response:
         data = s.CreateHoldSerializer(data=request.data)
         data.is_valid(raise_exception=True)
@@ -98,7 +166,11 @@ class PatientAppointmentsView(APIView):
 
 
 class AppointmentCreateView(APIView):
-    @extend_schema(request=s.BookAppointmentSerializer, responses={201: s.AppointmentSerializer})
+    @extend_schema(
+        request=s.BookAppointmentSerializer,
+        responses={201: s.AppointmentSerializer},
+        examples=[BOOK_DIRECT_EXAMPLE, BOOK_FROM_HOLD_EXAMPLE],
+    )
     def post(self, request: Request) -> Response:
         data = s.BookAppointmentSerializer(data=request.data)
         data.is_valid(raise_exception=True)
@@ -116,7 +188,11 @@ class AppointmentDetailView(APIView):
 
 
 class AppointmentCancelView(APIView):
-    @extend_schema(request=s.CancelAppointmentSerializer, responses={200: s.AppointmentSerializer})
+    @extend_schema(
+        request=s.CancelAppointmentSerializer,
+        responses={200: s.AppointmentSerializer},
+        examples=[CANCEL_EXAMPLE],
+    )
     def patch(self, request: Request, appointment_id: int) -> Response:
         data = s.CancelAppointmentSerializer(data=request.data)
         data.is_valid(raise_exception=True)
@@ -128,7 +204,9 @@ class AppointmentCancelView(APIView):
 
 class AppointmentRescheduleView(APIView):
     @extend_schema(
-        request=s.RescheduleAppointmentSerializer, responses={200: s.AppointmentSerializer}
+        request=s.RescheduleAppointmentSerializer,
+        responses={200: s.AppointmentSerializer},
+        examples=[RESCHEDULE_EXAMPLE],
     )
     def patch(self, request: Request, appointment_id: int) -> Response:
         data = s.RescheduleAppointmentSerializer(data=request.data)
